@@ -7,255 +7,198 @@ import threading
 ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
 
-class App(ctk.CTk):
+class MediaApp(ctk.CTk):
     def __init__(self):
         super().__init__()
-
-        self.title("Media Analyzer AI Desktop")
-        self.geometry("1100x700")
-
+        self.title("Pro Media Manager AI")
+        self.geometry("1300x800")
         self.analyzer = MediaAnalyzer()
+        self.selected_item = None
 
-        # set grid layout 1x2
-        self.grid_rowconfigure(0, weight=1)
+        # Main Layout: Sidebar, Center (Grid), Right (Inspector)
         self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
 
-        # load images with light and dark mode image
-        image_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "test_images")
-        self.logo_image = ctk.CTkImage(Image.open(os.path.join(image_path, "CustomTkinter_logo_orange.png")), size=(26, 26)) if os.path.exists(os.path.join(image_path, "CustomTkinter_logo_orange.png")) else None
+        # 1. Sidebar
+        self.sidebar = ctk.CTkFrame(self, width=250, corner_radius=0)
+        self.sidebar.grid(row=0, column=0, sticky="nsew")
+        self.sidebar.grid_rowconfigure(10, weight=1)
 
-        # create navigation frame
-        self.navigation_frame = ctk.CTkFrame(self, corner_radius=0)
-        self.navigation_frame.grid(row=0, column=0, sticky="nsew")
-        self.navigation_frame.grid_rowconfigure(5, weight=1)
+        self.logo_label = ctk.CTkLabel(self.sidebar, text="MEDIA MANAGER", font=ctk.CTkFont(size=20, weight="bold"))
+        self.logo_label.grid(row=0, column=0, padx=20, pady=20)
 
-        self.navigation_frame_label = ctk.CTkLabel(self.navigation_frame, text="  Media Analyzer AI",
-                                                 compound="left", font=ctk.CTkFont(size=15, weight="bold"))
-        self.navigation_frame_label.grid(row=0, column=0, padx=20, pady=20)
+        self.btn_dashboard = ctk.CTkButton(self.sidebar, text="Dashboard", command=self.show_dashboard)
+        self.btn_dashboard.grid(row=1, column=0, padx=20, pady=10, sticky="ew")
 
-        self.home_button = ctk.CTkButton(self.navigation_frame, corner_radius=0, height=40, border_spacing=10, text="Dashboard",
-                                               fg_color="transparent", text_color=("gray10", "gray90"), hover_color=("gray70", "gray30"),
-                                               anchor="w", command=self.home_button_event)
-        self.home_button.grid(row=1, column=0, sticky="ew")
+        self.btn_library = ctk.CTkButton(self.sidebar, text="Library", command=self.show_library)
+        self.btn_library.grid(row=2, column=0, padx=20, pady=10, sticky="ew")
 
-        self.scan_button = ctk.CTkButton(self.navigation_frame, corner_radius=0, height=40, border_spacing=10, text="Scan Directory",
-                                                      fg_color="transparent", text_color=("gray10", "gray90"), hover_color=("gray70", "gray30"),
-                                                      anchor="w", command=self.scan_button_event)
-        self.scan_button.grid(row=2, column=0, sticky="ew")
+        self.btn_scan = ctk.CTkButton(self.sidebar, text="Import Media", command=self.show_import)
+        self.btn_scan.grid(row=3, column=0, padx=20, pady=10, sticky="ew")
 
-        self.library_button = ctk.CTkButton(self.navigation_frame, corner_radius=0, height=40, border_spacing=10, text="Library",
-                                                      fg_color="transparent", text_color=("gray10", "gray90"), hover_color=("gray70", "gray30"),
-                                                      anchor="w", command=self.library_button_event)
-        self.library_button.grid(row=3, column=0, sticky="ew")
+        self.btn_sim = ctk.CTkButton(self.sidebar, text="Similar Media (AI)", command=self.show_similarity)
+        self.btn_sim.grid(row=4, column=0, padx=20, pady=10, sticky="ew")
 
-        self.similarity_button = ctk.CTkButton(self.navigation_frame, corner_radius=0, height=40, border_spacing=10, text="Similarity Search",
-                                                      fg_color="transparent", text_color=("gray10", "gray90"), hover_color=("gray70", "gray30"),
-                                                      anchor="w", command=self.similarity_button_event)
-        self.similarity_button.grid(row=4, column=0, sticky="ew")
+        self.collections_label = ctk.CTkLabel(self.sidebar, text="Collections", font=ctk.CTkFont(weight="bold"))
+        self.collections_label.grid(row=5, column=0, padx=20, pady=(20, 5), sticky="w")
 
-        self.appearance_mode_menu = ctk.CTkOptionMenu(self.navigation_frame, values=["Dark", "Light", "System"],
-                                                                       command=self.change_appearance_mode_event)
-        self.appearance_mode_menu.grid(row=6, column=0, padx=20, pady=20, sticky="s")
+        self.coll_scroll = ctk.CTkScrollableFrame(self.sidebar, height=150)
+        self.coll_scroll.grid(row=6, column=0, padx=20, pady=5, sticky="ew")
+        self.update_collections_sidebar()
 
-        # create home frame
-        self.home_frame = ctk.CTkFrame(self, corner_radius=0, fg_color="transparent")
-        self.home_frame.grid_columnconfigure(0, weight=1)
-        self.home_label = ctk.CTkLabel(self.home_frame, text="Dashboard", font=ctk.CTkFont(size=20, weight="bold"))
-        self.home_label.grid(row=0, column=0, padx=20, pady=20)
-        self.stats_label = ctk.CTkLabel(self.home_frame, text="Loading stats...", justify="left")
-        self.stats_label.grid(row=1, column=0, padx=20, pady=10)
+        self.new_coll_btn = ctk.CTkButton(self.sidebar, text="+ New Collection", width=100, height=24, command=self.create_collection_dialog)
+        self.new_coll_btn.grid(row=7, column=0, padx=20, pady=5)
 
-        # create scan frame
-        self.scan_frame = ctk.CTkFrame(self, corner_radius=0, fg_color="transparent")
-        self.scan_frame.grid_columnconfigure(0, weight=1)
-        self.scan_label = ctk.CTkLabel(self.scan_frame, text="Scan Directory", font=ctk.CTkFont(size=20, weight="bold"))
-        self.scan_label.grid(row=0, column=0, padx=20, pady=20)
-        self.path_entry = ctk.CTkEntry(self.scan_frame, placeholder_text="Enter directory path...", width=400)
-        self.path_entry.grid(row=1, column=0, padx=20, pady=10)
-        self.start_scan_button = ctk.CTkButton(self.scan_frame, text="Start Scan", command=self.start_scan_event)
-        self.start_scan_button.grid(row=2, column=0, padx=20, pady=10)
-        self.scan_progress = ctk.CTkProgressBar(self.scan_frame, width=400)
-        self.scan_progress.grid(row=3, column=0, padx=20, pady=10)
-        self.scan_progress.set(0)
-        self.scan_status = ctk.CTkLabel(self.scan_frame, text="")
-        self.scan_status.grid(row=4, column=0, padx=20, pady=10)
+        # 2. Center Content
+        self.center_frame = ctk.CTkFrame(self, corner_radius=0, fg_color="transparent")
+        self.center_frame.grid(row=0, column=1, sticky="nsew", padx=10, pady=10)
+        self.center_frame.grid_columnconfigure(0, weight=1)
+        self.center_frame.grid_rowconfigure(1, weight=1)
 
-        # create library frame
-        self.library_frame = ctk.CTkFrame(self, corner_radius=0, fg_color="transparent")
-        self.library_frame.grid_columnconfigure(0, weight=1)
-        self.library_frame.grid_rowconfigure(3, weight=1)
+        self.search_bar = ctk.CTkEntry(self.center_frame, placeholder_text="Search media...", height=35)
+        self.search_bar.grid(row=0, column=0, sticky="ew", padx=10, pady=(0, 10))
+        self.search_bar.bind("<Return>", lambda e: self.show_library())
 
-        self.search_entry = ctk.CTkEntry(self.library_frame, placeholder_text="Search filenames...", width=400)
-        self.search_entry.grid(row=0, column=0, padx=20, pady=10, sticky="ew")
+        self.media_grid = ctk.CTkScrollableFrame(self.center_frame, label_text="Media View")
+        self.media_grid.grid(row=1, column=0, sticky="nsew")
+        # Grid columns for media thumbnails
+        for i in range(4): self.media_grid.grid_columnconfigure(i, weight=1)
 
-        self.filter_frame = ctk.CTkFrame(self.library_frame, fg_color="transparent")
-        self.filter_frame.grid(row=1, column=0, padx=20, pady=5, sticky="ew")
-        self.theme_filter_entry = ctk.CTkEntry(self.filter_frame, placeholder_text="Filter by theme...")
-        self.theme_filter_entry.pack(side="left", padx=5)
-        self.geo_filter_cb = ctk.CTkCheckBox(self.filter_frame, text="Only with GPS")
-        self.geo_filter_cb.pack(side="left", padx=5)
+        # 3. Right Inspector
+        self.inspector = ctk.CTkFrame(self, width=300, corner_radius=0)
+        self.inspector.grid(row=0, column=2, sticky="nsew")
+        self.inspector.grid_columnconfigure(0, weight=1)
 
-        self.search_button = ctk.CTkButton(self.library_frame, text="Search", command=self.update_library)
-        self.search_button.grid(row=2, column=0, padx=20, pady=10)
+        self.inspect_label = ctk.CTkLabel(self.inspector, text="Properties", font=ctk.CTkFont(size=16, weight="bold"))
+        self.inspect_label.grid(row=0, column=0, pady=20)
 
-        self.scrollable_frame = ctk.CTkScrollableFrame(self.library_frame, label_text="Media Library")
-        self.scrollable_frame.grid(row=3, column=0, padx=20, pady=10, sticky="nsew")
-        self.scrollable_frame.grid_columnconfigure(0, weight=1)
+        self.thumb_preview = ctk.CTkLabel(self.inspector, text="No Selection", width=250, height=200, fg_color="gray30")
+        self.thumb_preview.grid(row=1, column=0, padx=20, pady=10)
 
-        # create similarity frame
-        self.similarity_frame = ctk.CTkFrame(self, corner_radius=0, fg_color="transparent")
-        self.similarity_frame.grid_columnconfigure(0, weight=1)
-        self.similarity_frame.grid_rowconfigure(2, weight=1)
-        self.similarity_label = ctk.CTkLabel(self.similarity_frame, text="Similarity Search (AI)", font=ctk.CTkFont(size=20, weight="bold"))
-        self.similarity_label.grid(row=0, column=0, padx=20, pady=20)
-        self.sim_item_id_entry = ctk.CTkEntry(self.similarity_frame, placeholder_text="Enter Media ID to find similar items...")
-        self.sim_item_id_entry.grid(row=1, column=0, padx=20, pady=10, sticky="ew")
-        self.sim_search_btn = ctk.CTkButton(self.similarity_frame, text="Find Similar", command=self.run_similarity_search)
-        self.sim_search_btn.grid(row=2, column=0, padx=20, pady=10)
-        self.sim_results_frame = ctk.CTkScrollableFrame(self.similarity_frame, label_text="Similar Items")
-        self.sim_results_frame.grid(row=3, column=0, padx=20, pady=10, sticky="nsew")
-        self.sim_results_frame.grid_columnconfigure(0, weight=1)
+        self.meta_box = ctk.CTkTextbox(self.inspector, height=300, width=260)
+        self.meta_box.grid(row=2, column=0, padx=20, pady=10)
+        self.meta_box.configure(state="disabled")
 
-        # select default frame
-        self.select_frame_by_name("home")
+        self.theme_entry = ctk.CTkEntry(self.inspector, placeholder_text="Add tag...")
+        self.theme_entry.grid(row=3, column=0, padx=20, pady=5, sticky="ew")
+        self.add_tag_btn = ctk.CTkButton(self.inspector, text="Tag Media", command=self.add_tag_action)
+        self.add_tag_btn.grid(row=4, column=0, padx=20, pady=5, sticky="ew")
 
-    def select_frame_by_name(self, name):
-        # set button color for selected button
-        self.home_button.configure(fg_color=("gray75", "gray25") if name == "home" else "transparent")
-        self.scan_button.configure(fg_color=("gray75", "gray25") if name == "scan" else "transparent")
-        self.library_button.configure(fg_color=("gray75", "gray25") if name == "library" else "transparent")
-        self.similarity_button.configure(fg_color=("gray75", "gray25") if name == "similarity" else "transparent")
+        self.show_dashboard()
 
-        # show selected frame
-        if name == "home":
-            self.home_frame.grid(row=0, column=1, sticky="nsew")
-        else:
-            self.home_frame.grid_forget()
-        if name == "scan":
-            self.scan_frame.grid(row=0, column=1, sticky="nsew")
-        else:
-            self.scan_frame.grid_forget()
-        if name == "library":
-            self.library_frame.grid(row=0, column=1, sticky="nsew")
-        else:
-            self.library_frame.grid_forget()
-        if name == "similarity":
-            self.similarity_frame.grid(row=0, column=1, sticky="nsew")
-        else:
-            self.similarity_frame.grid_forget()
+    def update_collections_sidebar(self):
+        for w in self.coll_scroll.winfo_children(): w.destroy()
+        cols = self.analyzer.list_collections()
+        for c in cols:
+            btn = ctk.CTkButton(self.coll_scroll, text=c.name, fg_color="transparent", anchor="w",
+                               command=lambda n=c.name: self.show_library(collection=n))
+            btn.pack(fill="x")
 
-    def home_button_event(self):
-        self.update_stats()
-        self.select_frame_by_name("home")
+    def create_collection_dialog(self):
+        dialog = ctk.CTkInputDialog(text="Collection Name:", title="New Collection")
+        name = dialog.get_input()
+        if name:
+            self.analyzer.create_collection(name)
+            self.update_collections_sidebar()
 
-    def scan_button_event(self):
-        self.select_frame_by_name("scan")
-
-    def library_button_event(self):
-        self.update_library()
-        self.select_frame_by_name("library")
-
-    def similarity_button_event(self):
-        self.select_frame_by_name("similarity")
-
-    def update_stats(self):
+    def show_dashboard(self):
+        self.clear_grid()
         items = self.analyzer.list_all_items()
-        total = len(items)
-        images = len([i for i in items if i.file_type == 'image'])
-        videos = len([i for i in items if i.file_type == 'video'])
-        self.stats_label.configure(text=f"Total items: {total}\nImages: {images}\nVideos: {videos}")
+        ctk.CTkLabel(self.media_grid, text="DASHBOARD OVERVIEW", font=ctk.CTkFont(size=24)).grid(row=0, column=0, columnspan=4, pady=50)
+        ctk.CTkLabel(self.media_grid, text=f"Total Items: {len(items)}").grid(row=1, column=0, columnspan=4)
 
-    def start_scan_event(self):
-        path = self.path_entry.get()
-        if not os.path.isdir(path):
-            self.scan_status.configure(text="Invalid directory!", text_color="red")
+    def show_import(self):
+        self.clear_grid()
+        f = ctk.CTkFrame(self.media_grid)
+        f.grid(row=0, column=0, columnspan=4, pady=50)
+        ctk.CTkLabel(f, text="Select directory to scan").pack(pady=10)
+        e = ctk.CTkEntry(f, width=400)
+        e.pack(pady=10)
+
+        def run_scan():
+            p = e.get()
+            if os.path.isdir(p):
+                def bg_scan():
+                    files = self.analyzer.scan_directory(p)
+                    for f, t in files: self.analyzer.process_and_save(f, t)
+                    self.after(0, self.show_library)
+                threading.Thread(target=bg_scan, daemon=True).start()
+
+        ctk.CTkButton(f, text="Scan Now", command=run_scan).pack(pady=10)
+
+    def show_similarity(self):
+        if not self.selected_item:
+            self.show_library()
             return
 
-        def scan_thread():
-            self.start_scan_button.configure(state="disabled")
-            self.scan_status.configure(text="Scanning...", text_color="white")
-            files = self.analyzer.scan_directory(path)
-            total = len(files)
-            for i, (f, t) in enumerate(files):
-                self.analyzer.process_and_save(f, t)
-                self.scan_progress.set((i + 1) / total)
-                self.scan_status.configure(text=f"Processed {i+1}/{total}")
-            self.scan_status.configure(text="Scan complete!", text_color="green")
-            self.start_scan_button.configure(state="normal")
+        self.clear_grid()
+        items_with_score = self.analyzer.find_similar(self.selected_item.id)
 
-        threading.Thread(target=scan_thread).start()
+        for i, (item, score) in enumerate(items_with_score):
+            row, col = divmod(i, 4)
+            card = ctk.CTkFrame(self.media_grid, width=200, height=250)
+            card.grid(row=row, column=col, padx=10, pady=10, sticky="nsew")
+            card.grid_propagate(False)
 
-    def update_library(self):
-        for widget in self.scrollable_frame.winfo_children():
-            widget.destroy()
+            if item.thumbnail_path and os.path.exists(item.thumbnail_path):
+                img = ctk.CTkImage(Image.open(item.thumbnail_path), size=(180, 140))
+                btn = ctk.CTkButton(card, image=img, text="", fg_color="transparent", hover_color="gray40",
+                                   command=lambda it=item: self.inspect_item(it))
+                btn.pack(pady=5)
+            else:
+                btn = ctk.CTkButton(card, text="No Preview", height=140, command=lambda it=item: self.inspect_item(it))
+                btn.pack(pady=5, fill="x")
 
-        query = self.search_entry.get()
-        theme = self.theme_filter_entry.get()
-        has_geo = self.geo_filter_cb.get()
+            ctk.CTkLabel(card, text=f"{item.filename}\nScore: {score:.2f}", font=ctk.CTkFont(size=11), wraplength=180).pack()
 
-        items = self.analyzer.search_items(
-            query_text=query if query else None,
-            theme_name=theme if theme else None,
-            has_geo=bool(has_geo)
-        )
+    def show_library(self, collection=None):
+        self.clear_grid()
+        query = self.search_bar.get()
+        items = self.analyzer.search_items(query_text=query if query else None, collection_name=collection)
 
         for i, item in enumerate(items):
-            item_frame = ctk.CTkFrame(self.scrollable_frame)
-            item_frame.grid(row=i, column=0, padx=10, pady=5, sticky="ew")
-            item_frame.grid_columnconfigure(1, weight=1)
+            row, col = divmod(i, 4)
+            card = ctk.CTkFrame(self.media_grid, width=200, height=250)
+            card.grid(row=row, column=col, padx=10, pady=10, sticky="nsew")
+            card.grid_propagate(False)
 
-            label = ctk.CTkLabel(item_frame, text=f"{item.filename}\nType: {item.file_type}\nGPS: {item.latitude}, {item.longitude}", justify="left")
-            label.grid(row=0, column=0, padx=10, pady=5)
+            if item.thumbnail_path and os.path.exists(item.thumbnail_path):
+                img = ctk.CTkImage(Image.open(item.thumbnail_path), size=(180, 140))
+                btn = ctk.CTkButton(card, image=img, text="", fg_color="transparent", hover_color="gray40",
+                                   command=lambda it=item: self.inspect_item(it))
+                btn.pack(pady=5)
+            else:
+                btn = ctk.CTkButton(card, text="No Preview", height=140, command=lambda it=item: self.inspect_item(it))
+                btn.pack(pady=5, fill="x")
 
-            detail_btn = ctk.CTkButton(item_frame, text="Details", width=100, command=lambda it=item: self.show_details(it))
-            detail_btn.grid(row=0, column=1, padx=10, pady=5, sticky="e")
+            ctk.CTkLabel(card, text=item.filename, font=ctk.CTkFont(size=11), wraplength=180).pack()
 
-    def show_details(self, item):
-        # Toplevel window for details
-        detail_window = ctk.CTkToplevel(self)
-        detail_window.title(f"Details: {item.filename}")
-        detail_window.geometry("600x600")
+    def inspect_item(self, item):
+        self.selected_item = item
+        if item.thumbnail_path and os.path.exists(item.thumbnail_path):
+            img = ctk.CTkImage(Image.open(item.thumbnail_path), size=(250, 200))
+            self.thumb_preview.configure(image=img, text="")
+        else:
+            self.thumb_preview.configure(image=None, text="No Preview")
 
-        txt = f"ID: {item.id}\nFile: {item.filepath}\nHash: {item.file_hash}\n\nMetadata:\n"
-        meta = item.metadata_json or {}
-        for k, v in meta.items():
-            txt += f"{k}: {v}\n"
+        meta = f"Name: {item.filename}\nType: {item.file_type}\nSize: {item.file_size} bytes\n\nMetadata:\n"
+        for k, v in (item.metadata_json or {}).items(): meta += f"{k}: {v}\n"
 
-        textbox = ctk.CTkTextbox(detail_window, width=580, height=400)
-        textbox.pack(padx=10, pady=10)
-        textbox.insert("0.0", txt)
-        textbox.configure(state="disabled")
+        self.meta_box.configure(state="normal")
+        self.meta_box.delete("0.0", "end")
+        self.meta_box.insert("0.0", meta)
+        self.meta_box.configure(state="disabled")
 
-        theme_entry = ctk.CTkEntry(detail_window, placeholder_text="Add theme...")
-        theme_entry.pack(padx=10, pady=5)
+    def add_tag_action(self):
+        if self.selected_item:
+            tag = self.theme_entry.get()
+            if tag:
+                self.analyzer.add_theme_to_item(self.selected_item.id, tag)
+                self.inspect_item(self.selected_item) # refresh view
 
-        def add_t():
-            t = theme_entry.get()
-            if t:
-                self.analyzer.add_theme_to_item(item.id, t)
-                theme_entry.delete(0, 'end')
-
-        ctk.CTkButton(detail_window, text="Add Theme", command=add_t).pack(padx=10, pady=5)
-
-    def run_similarity_search(self):
-        for widget in self.sim_results_frame.winfo_children():
-            widget.destroy()
-
-        item_id_str = self.sim_item_id_entry.get()
-        if not item_id_str.isdigit():
-            return
-
-        similar = self.analyzer.find_similar(int(item_id_str))
-        for i, (item, score) in enumerate(similar):
-            item_frame = ctk.CTkFrame(self.sim_results_frame)
-            item_frame.grid(row=i, column=0, padx=10, pady=5, sticky="ew")
-            label = ctk.CTkLabel(item_frame, text=f"{item.filename} (Score: {score:.2f})", justify="left")
-            label.pack(side="left", padx=10)
-            ctk.CTkButton(item_frame, text="Details", width=80, command=lambda it=item: self.show_details(it)).pack(side="right", padx=10)
-
-    def change_appearance_mode_event(self, new_appearance_mode):
-        ctk.set_appearance_mode(new_appearance_mode)
+    def clear_grid(self):
+        for w in self.media_grid.winfo_children(): w.destroy()
 
 if __name__ == "__main__":
-    app = App()
+    app = MediaApp()
     app.mainloop()

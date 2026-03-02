@@ -11,6 +11,13 @@ media_theme_association = Table(
     Column('theme_id', Integer, ForeignKey('themes.id'))
 )
 
+media_collection_association = Table(
+    'media_collection',
+    Base.metadata,
+    Column('media_id', Integer, ForeignKey('media_items.id')),
+    Column('collection_id', Integer, ForeignKey('collections.id'))
+)
+
 class MediaItem(Base):
     __tablename__ = 'media_items'
 
@@ -23,10 +30,12 @@ class MediaItem(Base):
     latitude = Column(Float, nullable=True)
     longitude = Column(Float, nullable=True)
     metadata_json = Column(JSON)
-    embedding = Column(JSON, nullable=True)  # Store list of floats
+    embedding = Column(JSON, nullable=True)
+    thumbnail_path = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     themes = relationship('Theme', secondary=media_theme_association, back_populates='media_items')
+    collections = relationship('Collection', secondary=media_collection_association, back_populates='media_items')
 
 class Theme(Base):
     __tablename__ = 'themes'
@@ -35,3 +44,12 @@ class Theme(Base):
     name = Column(String, unique=True, nullable=False)
 
     media_items = relationship('MediaItem', secondary=media_theme_association, back_populates='themes')
+
+class Collection(Base):
+    __tablename__ = 'collections'
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String, unique=True, nullable=False)
+    description = Column(String, nullable=True)
+
+    media_items = relationship('MediaItem', secondary=media_collection_association, back_populates='collections')

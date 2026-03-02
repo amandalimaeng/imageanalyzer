@@ -9,3 +9,4 @@ sentence-transformers
 torch
 scikit-learn
 numpy
+opencv-python-headless
