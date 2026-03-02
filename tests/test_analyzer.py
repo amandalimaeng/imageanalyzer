@@ -15,8 +15,7 @@ def test_get_text_metadata(tmp_path):
     d = tmp_path / "test_meta.txt"
     content = "Line 1\nLine 2\nLine 3"
     d.write_text(content)
-    metadata, lat, lon, emb = get_text_metadata(str(d))
-    # In enhanced extractor we removed 'lines' key and simplified
+    metadata, lat, lon, emb, phash = get_text_metadata(str(d))
     assert metadata['size'] == len(content)
     assert lat is None
     assert lon is None
@@ -33,10 +32,11 @@ def test_media_analyzer_db_ops(tmp_path):
     assert item is not None
     assert item.filename == "dummy.txt"
 
-    success = analyzer.add_theme_to_item(item.id, "TestTheme")
+    # In V3 we use update_item_props
+    success = analyzer.update_item_props(item.id, rating=5)
     assert success is True
 
-    results = analyzer.search_items(theme_name="TestTheme")
+    results = analyzer.search_items(rating=5)
     assert len(results) == 1
     assert results[0].filename == "dummy.txt"
 
@@ -57,17 +57,15 @@ def test_similarity_search(tmp_path):
     assert similar[0][1] > 0.8
     session.close()
 
-def test_collections(tmp_path):
-    db_file = tmp_path / "test_coll.db"
+def test_projects(tmp_path):
+    db_file = tmp_path / "test_proj.db"
     analyzer = MediaAnalyzer(db_url=f"sqlite:///{db_file}")
 
-    c = analyzer.create_collection("Vacation")
-    test_file = tmp_path / "holiday.jpg"
+    p = analyzer.create_project("My Project")
+    test_file = tmp_path / "item.jpg"
     test_file.write_text("dummy")
-    item = analyzer.process_and_save(str(test_file), 'image')
+    item = analyzer.process_and_save(str(test_file), 'image', project_id=p.id)
 
-    analyzer.add_item_to_collection(item.id, c.id)
-
-    results = analyzer.search_items(collection_name="Vacation")
+    results = analyzer.search_items(project_id=p.id)
     assert len(results) == 1
-    assert results[0].filename == "holiday.jpg"
+    assert results[0].project_id == p.id

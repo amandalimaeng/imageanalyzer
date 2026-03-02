@@ -1,9 +1,13 @@
 import os
 import json
 import numpy as np
+import imagehash
+import matplotlib.pyplot as plt
+import seaborn as sns
+import pandas as pd
 from sqlalchemy.orm import sessionmaker, joinedload
 from sqlalchemy import create_engine, or_, and_, inspect, text
-from models import Base, MediaItem, Theme, Collection
+from models import Base, MediaItem, Theme, Collection, Project, AuditLog
 from extractors import get_file_hash, get_image_metadata, get_video_metadata, get_text_metadata, generate_thumbnail
 
 class MediaAnalyzer:
@@ -19,26 +23,19 @@ class MediaAnalyzer:
         self.thumb_dir = thumb_dir
 
     def _run_migrations(self):
-        """Simple migration logic to add missing columns to existing DB."""
         inspector = inspect(self.engine)
         cols = [c['name'] for c in inspector.get_columns('media_items')]
-
         needed = {
-            'embedding': 'JSON',
-            'thumbnail_path': 'VARCHAR',
-            'rating': 'INTEGER DEFAULT 0',
-            'color_label': 'VARCHAR'
+            'embedding': 'JSON', 'thumbnail_path': 'VARCHAR', 'rating': 'INTEGER DEFAULT 0',
+            'color_label': 'VARCHAR', 'is_favorite': 'BOOLEAN DEFAULT 0', 'perceptual_hash': 'VARCHAR', 'project_id': 'INTEGER'
         }
-
         with self.engine.connect() as conn:
-            for col, type_info in needed.items():
+            for col, t in needed.items():
                 if col not in cols:
                     try:
-                        conn.execute(text(f"ALTER TABLE media_items ADD COLUMN {col} {type_info}"))
+                        conn.execute(text(f"ALTER TABLE media_items ADD COLUMN {col} {t}"))
                         conn.commit()
-                        print(f"Migration: Added column {col}")
-                    except Exception as e:
-                        print(f"Migration error for {col}: {e}")
+                    except: pass
 
     def get_file_type(self, extension):
         ext = extension.lower()
@@ -56,79 +53,117 @@ class MediaAnalyzer:
                 if file_type != 'unknown': results.append((filepath, file_type))
         return results
 
-    def process_and_save(self, filepath, file_type):
+    def log_action(self, media_id, action, details=""):
+        session = self.Session()
+        try:
+            log = AuditLog(media_id=media_id, action=action, details=str(details))
+            session.add(log)
+            session.commit()
+        finally: session.close()
+
+    def process_and_save(self, filepath, file_type, project_id=None):
         session = self.Session()
         try:
             existing = session.query(MediaItem).filter_by(filepath=filepath).first()
             if existing: return existing
-
-            file_hash = get_file_hash(filepath)
-            file_size = os.path.getsize(filepath)
-            filename = os.path.basename(filepath)
-
-            metadata, lat, lon, embedding = {}, None, None, None
-            if file_type == 'image': metadata, lat, lon, embedding = get_image_metadata(filepath)
-            elif file_type == 'video': metadata, lat, lon, embedding = get_video_metadata(filepath)
-            elif file_type == 'text': metadata, lat, lon, embedding = get_text_metadata(filepath)
-
-            thumb_path = generate_thumbnail(filepath, self.thumb_dir, file_type)
+            h = get_file_hash(filepath)
+            meta, lat, lon, emb, phash = {}, None, None, None, None
+            if file_type == 'image': meta, lat, lon, emb, phash = get_image_metadata(filepath)
+            elif file_type == 'video': meta, lat, lon, emb, phash = get_video_metadata(filepath)
+            elif file_type == 'text': meta, lat, lon, emb, phash = get_text_metadata(filepath)
 
             item = MediaItem(
-                filepath=filepath, filename=filename, file_type=file_type,
-                file_hash=file_hash, file_size=file_size, latitude=lat, longitude=lon,
-                metadata_json=metadata, embedding=embedding, thumbnail_path=thumb_path
+                filepath=filepath, filename=os.path.basename(filepath), file_type=file_type,
+                file_hash=h, perceptual_hash=phash, file_size=os.path.getsize(filepath),
+                latitude=lat, longitude=lon, metadata_json=meta, embedding=emb,
+                thumbnail_path=generate_thumbnail(filepath, self.thumb_dir, file_type),
+                project_id=project_id
             )
             session.add(item)
             session.commit()
             session.refresh(item)
+            self.log_action(item.id, "import", f"Imported from {filepath}")
             return item
         except Exception as e:
-            session.rollback()
-            print(f"Error processing {filepath}: {e}")
-            return None
+            print(f"Error: {e}"); return None
         finally: session.close()
 
-    def search_items(self, query_text=None, theme_name=None, collection_name=None, has_geo=False, file_hash=None, rating=None, color_label=None, folder_path=None):
+    def search_items(self, query=None, theme=None, collection=None, has_geo=False, rating=None, color=None, folder=None, project_id=None, file_hash=None, theme_name=None, collection_name=None, color_label=None, folder_path=None, query_text=None):
+        # Compatibility layer for different callers
+        query = query or query_text
+        theme = theme or theme_name
+        collection = collection or collection_name
+        color = color or color_label
+        folder = folder or folder_path
+
         session = self.Session()
         try:
-            query = session.query(MediaItem).options(joinedload(MediaItem.themes), joinedload(MediaItem.collections))
-            if theme_name: query = query.join(MediaItem.themes).filter(Theme.name == theme_name)
-            if collection_name: query = query.join(MediaItem.collections).filter(Collection.name == collection_name)
-            if has_geo: query = query.filter(MediaItem.latitude.isnot(None))
-            if file_hash: query = query.filter(MediaItem.file_hash == file_hash)
-            if rating is not None: query = query.filter(MediaItem.rating == rating)
-            if color_label: query = query.filter(MediaItem.color_label == color_label)
-            if folder_path: query = query.filter(MediaItem.filepath.like(f"{folder_path}%"))
-            if query_text:
-                query = query.filter(or_(MediaItem.filename.like(f"%{query_text}%"), MediaItem.filepath.like(f"%{query_text}%")))
-            return query.all()
+            q = session.query(MediaItem).options(joinedload(MediaItem.themes), joinedload(MediaItem.collections))
+            if project_id: q = q.filter(MediaItem.project_id == project_id)
+            if theme: q = q.join(MediaItem.themes).filter(Theme.name == theme)
+            if collection: q = q.join(MediaItem.collections).filter(Collection.name == collection)
+            if has_geo: q = q.filter(MediaItem.latitude.isnot(None))
+            if rating is not None: q = q.filter(MediaItem.rating == rating)
+            if color: q = q.filter(MediaItem.color_label == color)
+            if folder: q = q.filter(MediaItem.filepath.like(f"{folder}%"))
+            if file_hash: q = q.filter(MediaItem.file_hash == file_hash)
+            if query: q = q.filter(or_(MediaItem.filename.like(f"%{query}%"), MediaItem.filepath.like(f"%{query}%")))
+            return q.all()
         finally: session.close()
 
-    def update_item_properties(self, item_id, rating=None, color_label=None):
+    def find_duplicates(self, threshold=5):
         session = self.Session()
         try:
-            item = session.query(MediaItem).get(item_id)
-            if item:
-                if rating is not None: item.rating = rating
-                if color_label is not None: item.color_label = color_label
-                session.commit()
-                return True
-            return False
+            items = session.query(MediaItem).filter(MediaItem.perceptual_hash.isnot(None)).all()
+            dupes = []
+            seen = set()
+            for i in range(len(items)):
+                if items[i].id in seen: continue
+                group = [items[i]]
+                h1 = imagehash.hex_to_hash(items[i].perceptual_hash)
+                for j in range(i + 1, len(items)):
+                    if items[j].id in seen: continue
+                    h2 = imagehash.hex_to_hash(items[j].perceptual_hash)
+                    if (h1 - h2) <= threshold:
+                        group.append(items[j])
+                        seen.add(items[j].id)
+                if len(group) > 1: dupes.append(group)
+            return dupes
         finally: session.close()
 
-    def get_all_folders(self):
+    def find_similar(self, item_id, top_n=10):
         session = self.Session()
         try:
-            paths = session.query(MediaItem.filepath).all()
-            folders = set()
-            for p in paths:
-                folders.add(os.path.dirname(p[0]))
-            return sorted(list(folders))
+            target = session.query(MediaItem).get(item_id)
+            if not target or not target.embedding: return []
+            t_emb = np.array(target.embedding)
+            others = session.query(MediaItem).filter(MediaItem.id != item_id, MediaItem.embedding.isnot(None)).all()
+            sims = []
+            for o in others:
+                o_emb = np.array(o.embedding)
+                s = np.dot(t_emb, o_emb) / (np.linalg.norm(t_emb) * np.linalg.norm(o_emb))
+                sims.append((o, s))
+            sims.sort(key=lambda x: x[1], reverse=True)
+            return sims[:top_n]
         finally: session.close()
 
     def list_all_items(self):
         session = self.Session()
         try: return session.query(MediaItem).options(joinedload(MediaItem.themes), joinedload(MediaItem.collections)).all()
+        finally: session.close()
+
+    def list_projects(self):
+        session = self.Session()
+        try: return session.query(Project).all()
+        finally: session.close()
+
+    def create_project(self, name):
+        session = self.Session()
+        try:
+            p = Project(name=name)
+            session.add(p)
+            session.commit()
+            return p
         finally: session.close()
 
     def add_theme_to_item(self, item_id, theme_name):
@@ -143,30 +178,18 @@ class MediaAnalyzer:
             if theme not in item.themes: item.themes.append(theme)
             session.commit()
             return True
-        except Exception:
-            session.rollback()
-            return False
+        except: return False
         finally: session.close()
 
-    def create_collection(self, name, description=None):
-        session = self.Session()
-        try:
-            col = session.query(Collection).filter_by(name=name).first()
-            if not col:
-                col = Collection(name=name, description=description)
-                session.add(col)
-                session.commit()
-            return col
-        finally: session.close()
-
-    def add_item_to_collection(self, item_id, collection_id):
+    def update_item_props(self, item_id, **props):
         session = self.Session()
         try:
             item = session.query(MediaItem).get(item_id)
-            col = session.query(Collection).get(collection_id)
-            if item and col and col not in item.collections:
-                item.collections.append(col)
+            if item:
+                for k, v in props.items():
+                    if hasattr(item, k): setattr(item, k, v)
                 session.commit()
+                self.log_action(item_id, "update_props", str(props))
                 return True
             return False
         finally: session.close()
@@ -176,18 +199,34 @@ class MediaAnalyzer:
         try: return session.query(Collection).all()
         finally: session.close()
 
-    def find_similar(self, item_id, top_n=10):
+    def create_collection(self, name):
         session = self.Session()
         try:
-            target = session.query(MediaItem).get(item_id)
-            if not target or not target.embedding: return []
-            target_emb = np.array(target.embedding)
-            all_items = session.query(MediaItem).filter(MediaItem.id != item_id, MediaItem.embedding.isnot(None)).all()
-            sims = []
-            for item in all_items:
-                item_emb = np.array(item.embedding)
-                sim = np.dot(target_emb, item_emb) / (np.linalg.norm(target_emb) * np.linalg.norm(item_emb))
-                sims.append((item, sim))
-            sims.sort(key=lambda x: x[1], reverse=True)
-            return sims[:top_n]
+            c = Collection(name=name)
+            session.add(c)
+            session.commit()
+            return c
+        finally: session.close()
+
+    def get_all_folders(self):
+        session = self.Session()
+        try:
+            res = session.query(MediaItem.filepath).all()
+            return sorted(list(set([os.path.dirname(r[0]) for r in res])))
+        finally: session.close()
+
+    def generate_stats_plot(self, output_path):
+        session = self.Session()
+        try:
+            items = session.query(MediaItem.file_type, MediaItem.rating).all()
+            if not items: return False
+            df = pd.DataFrame(items, columns=['type', 'rating'])
+            plt.figure(figsize=(10, 6))
+            sns.set_theme(style="darkgrid")
+            sns.countplot(data=df, x='type', palette='viridis')
+            plt.title("Media Library Composition")
+            plt.savefig(output_path)
+            plt.close()
+            return True
+        except: return False
         finally: session.close()

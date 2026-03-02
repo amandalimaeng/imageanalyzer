@@ -1,7 +1,7 @@
 import hashlib
 import os
-import json
 import cv2
+import imagehash
 from PIL import Image
 from PIL.ExifTags import TAGS, GPSTAGS
 from hachoir.parser import createParser
@@ -9,7 +9,6 @@ from hachoir.metadata import extractMetadata
 from sentence_transformers import SentenceTransformer
 import torch
 
-# Global model for AI similarity (CLIP)
 _ai_model = None
 
 def get_ai_model():
@@ -19,110 +18,86 @@ def get_ai_model():
     return _ai_model
 
 def get_file_hash(filepath):
-    sha256_hash = hashlib.sha256()
+    sha = hashlib.sha256()
     with open(filepath, "rb") as f:
-        for byte_block in iter(lambda: f.read(4096), b""):
-            sha256_hash.update(byte_block)
-    return sha256_hash.hexdigest()
+        for b in iter(lambda: f.read(8192), b""): sha.update(b)
+    return sha.hexdigest()
 
-def get_decimal_from_dms(dms, ref):
-    def _convert(val):
-        if hasattr(val, 'numerator') and hasattr(val, 'denominator'):
-            return float(val.numerator) / float(val.denominator)
-        return float(val)
-    degrees = _convert(dms[0])
-    minutes = _convert(dms[1]) / 60.0
-    seconds = _convert(dms[2]) / 3600.0
-    if ref in ['S', 'W']:
-        degrees, minutes, seconds = -degrees, -minutes, -seconds
-    return degrees + minutes + seconds
-
-def get_coordinates(geotagging):
-    if not geotagging or 'GPSLatitude' not in geotagging:
-        return None, None
+def get_perceptual_hash(filepath):
     try:
-        lat = get_decimal_from_dms(geotagging['GPSLatitude'], geotagging['GPSLatitudeRef'])
-        lon = get_decimal_from_dms(geotagging['GPSLongitude'], geotagging['GPSLongitudeRef'])
-        return lat, lon
-    except Exception: return None, None
-
-def generate_thumbnail(filepath, output_dir, file_type, size=(200, 200)):
-    if not os.path.exists(output_dir):
-        os.makedirs(output_dir)
-
-    file_hash = get_file_hash(filepath)
-    thumb_name = f"{file_hash}.jpg"
-    thumb_path = os.path.join(output_dir, thumb_name)
-
-    if os.path.exists(thumb_path):
-        return thumb_path
-
-    try:
-        if file_type == 'image':
-            img = Image.open(filepath)
-            img.thumbnail(size)
-            img.convert("RGB").save(thumb_path, "JPEG")
-            return thumb_path
-        elif file_type == 'video':
-            cap = cv2.VideoCapture(filepath)
-            success, frame = cap.read()
-            if success:
-                # Save a frame from the middle of the video
-                total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-                cap.set(cv2.CAP_PROP_POS_FRAMES, total_frames // 2)
-                success, frame = cap.read()
-                if success:
-                    frame = cv2.resize(frame, size)
-                    cv2.imwrite(thumb_path, frame)
-                    return thumb_path
-            cap.release()
-    except Exception as e:
-        print(f"Thumbnail error: {e}")
-    return None
+        return str(imagehash.phash(Image.open(filepath)))
+    except: return None
 
 def get_image_metadata(filepath):
     try:
         img = Image.open(filepath)
         info = img._getexif()
-        metadata = {"width": img.width, "height": img.height, "format": img.format}
+        metadata = {"width": img.width, "height": img.height, "mode": img.mode}
         if info:
-            for tag, value in info.items():
+            for tag, val in info.items():
                 decoded = TAGS.get(tag, tag)
-                if decoded != 'GPSInfo':
-                    metadata[str(decoded)] = str(value)
+                if decoded != 'GPSInfo': metadata[str(decoded)] = str(val)
 
-        geotags = {}
+        # GPS
+        lat, lon = None, None
         if info:
             for (idx, tag) in TAGS.items():
                 if tag == 'GPSInfo' and idx in info:
-                    for (key, val) in GPSTAGS.items():
-                        if key in info[idx]: geotags[val] = info[idx][key]
+                    gps = {GPSTAGS.get(k, k): v for k, v in info[idx].items()}
+                    try:
+                        def dms(v, ref):
+                            d = float(v[0]); m = float(v[1]); s = float(v[2])
+                            res = d + (m/60) + (s/3600)
+                            return -res if ref in ['S', 'W'] else res
+                        lat = dms(gps['GPSLatitude'], gps['GPSLatitudeRef'])
+                        lon = dms(gps['GPSLongitude'], gps['GPSLongitudeRef'])
+                    except: pass
 
-        lat, lon = get_coordinates(geotags)
-        model = get_ai_model()
-        embedding = model.encode(img).tolist()
-        return metadata, lat, lon, embedding
+        phash = str(imagehash.phash(img))
+        emb = get_ai_model().encode(img).tolist()
+        return metadata, lat, lon, emb, phash
     except Exception as e:
-        return {"error": str(e)}, None, None, None
+        return {"error": str(e)}, None, None, None, None
 
 def get_video_metadata(filepath):
     try:
         parser = createParser(filepath)
-        metadata_obj = extractMetadata(parser)
-        data = metadata_obj.exportDictionary() if metadata_obj else {}
-        flat_data = {}
+        meta_obj = extractMetadata(parser)
+        data = meta_obj.exportDictionary() if meta_obj else {}
+        flat = {}
         for k, v in data.items():
             if isinstance(v, dict):
-                for sk, sv in v.items(): flat_data[f"{k}_{sk}"] = str(sv)
-            else: flat_data[k] = str(v)
-        return flat_data, None, None, None
-    except Exception as e:
-        return {"error": str(e)}, None, None, None
+                for sk, sv in v.items(): flat[f"{k}_{sk}"] = str(sv)
+            else: flat[k] = str(v)
+        return flat, None, None, None, None
+    except: return {}, None, None, None, None
 
 def get_text_metadata(filepath):
     try:
         with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
             content = f.read(2000)
-        return {"size": os.path.getsize(filepath), "sample": content[:200]}, None, None, None
-    except Exception as e:
-        return {"error": str(e)}, None, None, None
+        return {"size": os.path.getsize(filepath), "sample": content[:200]}, None, None, None, None
+    except: return {}, None, None, None, None
+
+def generate_thumbnail(filepath, output_dir, file_type):
+    if not os.path.exists(output_dir): os.makedirs(output_dir)
+    h = get_file_hash(filepath)
+    tp = os.path.join(output_dir, f"{h}.jpg")
+    if os.path.exists(tp): return tp
+    try:
+        if file_type == 'image':
+            img = Image.open(filepath)
+            img.thumbnail((300, 300))
+            img.convert("RGB").save(tp, "JPEG")
+            return tp
+        elif file_type == 'video':
+            cap = cv2.VideoCapture(filepath)
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) // 2)
+            ret, frame = cap.read()
+            if ret:
+                frame = cv2.resize(frame, (300, 300))
+                cv2.imwrite(tp, frame)
+                return tp
+            cap.release()
+    except: pass
+    return None
