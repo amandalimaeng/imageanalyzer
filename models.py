@@ -23,6 +23,7 @@ class MediaItem(Base):
     latitude = Column(Float, nullable=True)
     longitude = Column(Float, nullable=True)
     metadata_json = Column(JSON)
+    embedding = Column(JSON, nullable=True)  # Store list of floats
     created_at = Column(DateTime, default=datetime.utcnow)
 
     themes = relationship('Theme', secondary=media_theme_association, back_populates='media_items')

@@ -1,11 +1,13 @@
 import os
+import json
+import numpy as np
 from sqlalchemy.orm import sessionmaker, joinedload
+from sqlalchemy import create_engine, or_, and_
 from models import Base, MediaItem, Theme
 from extractors import get_file_hash, get_image_metadata, get_video_metadata, get_text_metadata
-from sqlalchemy import create_engine
 
 class MediaAnalyzer:
-    IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.bmp', '.tiff'}
+    IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.gif', '.bmp', '.tiff', '.webp'}
     VIDEO_EXTENSIONS = {'.mp4', '.avi', '.mkv', '.mov', '.flv', '.wmv'}
     TEXT_EXTENSIONS = {'.txt', '.md', '.csv', '.log'}
 
@@ -38,7 +40,6 @@ class MediaAnalyzer:
     def process_and_save(self, filepath, file_type):
         session = self.Session()
         try:
-            # Check if already exists
             existing = session.query(MediaItem).filter_by(filepath=filepath).first()
             if existing:
                 return existing
@@ -47,13 +48,13 @@ class MediaAnalyzer:
             file_size = os.path.getsize(filepath)
             filename = os.path.basename(filepath)
 
-            metadata, lat, lon = {}, None, None
+            metadata, lat, lon, embedding = {}, None, None, None
             if file_type == 'image':
-                metadata, lat, lon = get_image_metadata(filepath)
+                metadata, lat, lon, embedding = get_image_metadata(filepath)
             elif file_type == 'video':
-                metadata, lat, lon = get_video_metadata(filepath)
+                metadata, lat, lon, embedding = get_video_metadata(filepath)
             elif file_type == 'text':
-                metadata, lat, lon = get_text_metadata(filepath)
+                metadata, lat, lon, embedding = get_text_metadata(filepath)
 
             item = MediaItem(
                 filepath=filepath,
@@ -63,7 +64,8 @@ class MediaAnalyzer:
                 file_size=file_size,
                 latitude=lat,
                 longitude=lon,
-                metadata_json=metadata
+                metadata_json=metadata,
+                embedding=embedding
             )
             session.add(item)
             session.commit()
@@ -76,7 +78,7 @@ class MediaAnalyzer:
         finally:
             session.close()
 
-    def search_items(self, file_hash=None, theme_name=None, has_geo=False):
+    def search_items(self, file_hash=None, theme_name=None, has_geo=False, query_text=None, metadata_filters=None):
         session = self.Session()
         try:
             query = session.query(MediaItem).options(joinedload(MediaItem.themes))
@@ -86,8 +88,33 @@ class MediaAnalyzer:
                 query = query.join(MediaItem.themes).filter(Theme.name == theme_name)
             if has_geo:
                 query = query.filter(MediaItem.latitude.isnot(None), MediaItem.longitude.isnot(None))
+            if query_text:
+                query = query.filter(or_(
+                    MediaItem.filename.like(f"%{query_text}%"),
+                    MediaItem.filepath.like(f"%{query_text}%")
+                ))
 
-            return query.all()
+            items = query.all()
+
+            # Application side filtering for detailed metadata
+            if metadata_filters:
+                filtered_items = []
+                for item in items:
+                    match = True
+                    meta = item.metadata_json or {}
+                    for k, v in metadata_filters.items():
+                        if k in meta:
+                            if str(v).lower() not in str(meta[k]).lower():
+                                match = False
+                                break
+                        else:
+                            match = False
+                            break
+                    if match:
+                        filtered_items.append(item)
+                return filtered_items
+
+            return items
         finally:
             session.close()
 
@@ -102,22 +129,39 @@ class MediaAnalyzer:
         session = self.Session()
         try:
             item = session.query(MediaItem).get(item_id)
-            if not item:
-                return False
-
+            if not item: return False
             theme = session.query(Theme).filter_by(name=theme_name).first()
             if not theme:
                 theme = Theme(name=theme_name)
                 session.add(theme)
-
             if theme not in item.themes:
                 item.themes.append(theme)
-
             session.commit()
             return True
-        except Exception as e:
+        except Exception:
             session.rollback()
-            print(f"Error adding theme: {e}")
             return False
+        finally:
+            session.close()
+
+    def find_similar(self, item_id, top_n=5):
+        session = self.Session()
+        try:
+            target = session.query(MediaItem).get(item_id)
+            if not target or not target.embedding:
+                return []
+
+            target_emb = np.array(target.embedding)
+            all_items = session.query(MediaItem).filter(MediaItem.id != item_id, MediaItem.embedding.isnot(None)).all()
+
+            similarities = []
+            for item in all_items:
+                item_emb = np.array(item.embedding)
+                # Cosine similarity
+                sim = np.dot(target_emb, item_emb) / (np.linalg.norm(target_emb) * np.linalg.norm(item_emb))
+                similarities.append((item, sim))
+
+            similarities.sort(key=lambda x: x[1], reverse=True)
+            return similarities[:top_n]
         finally:
             session.close()

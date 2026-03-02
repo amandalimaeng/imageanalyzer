@@ -4,3 +4,8 @@ hachoir
 pytest
 streamlit
 pandas
+customtkinter
+sentence-transformers
+torch
+scikit-learn
+numpy
