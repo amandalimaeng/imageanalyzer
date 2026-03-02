@@ -2,3 +2,5 @@ sqlalchemy
 pillow
 hachoir
 pytest
+streamlit
+pandas
