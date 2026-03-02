@@ -32,6 +32,8 @@ class MediaItem(Base):
     metadata_json = Column(JSON)
     embedding = Column(JSON, nullable=True)
     thumbnail_path = Column(String, nullable=True)
+    rating = Column(Integer, default=0) # 0-5 stars
+    color_label = Column(String, nullable=True) # Red, Green, Blue, etc.
     created_at = Column(DateTime, default=datetime.utcnow)
 
     themes = relationship('Theme', secondary=media_theme_association, back_populates='media_items')
